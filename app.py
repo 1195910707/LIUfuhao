@@ -50,6 +50,7 @@ from math_converter import (
     DEFAULT_MATHTYPE_FORMAT,
     DEFAULT_RENDER_MODE,
     MathConverter,
+    clean_latex_formula,
 )
 from ocr_engine import FormulaOCREngine
 from snip_overlay import CornerToast, SnipOverlay
@@ -720,14 +721,15 @@ class MainWindow(QMainWindow):
         fmt: str,
         show_corner_toast: bool = True,
     ) -> Dict[str, Any]:
+        cleaned_tex = clean_latex_formula(tex, strip_eq_number=True) if tex else ""
         copied_text, mml_payload = self.converter.format_for_mathtype(
-            tex=tex, fmt=fmt, display=display, raw_mathml=raw_mathml
+            tex=cleaned_tex, fmt=fmt, display=display, raw_mathml=raw_mathml
         )
         self._ignore_next_clipboard = True
         write_mathtype_clipboard(copied_text, mathml_str=mml_payload)
 
         label = MATHTYPE_FORMAT_LABELS.get(fmt, fmt)
-        display_tex = tex or "[MathML]"
+        display_tex = cleaned_tex or "[MathML]"
         self.mt_preview.setPlainText(display_tex)
         self._append_history_row(source=source, fmt_label=label, fmt_code=fmt, tex=display_tex)
 

@@ -36,7 +36,7 @@
 - **任意软件框选截图识别（`Alt+Q` 本地离线免费 OCR）**：
   - 在 PDF、CAJ、PPT、图片等任意桌面软件界面按 **`Alt+Q`**（若被占用自动回退为 `Ctrl+Alt+Q`），拖拽框选公式松开，即由本地离线 ONNX 模型（`pix2text-mfr-1.5`）自动识别并静默复制（支持深色模式自动反色）。
 - **专为 MathType 6.9 优化的默认输出**：
-  - 默认输出 **纯 ASCII 实体编码的 MathML**（自动将 `\mathbf{H}`、`\boldsymbol\theta` 转为标准 `mathvariant="bold"` / `"bold-italic"`，贴进 MathType 6.9 零报错、无乱码）；下拉框也可切换为 **纯 LaTeX**、**`$...$`**、**`\[...\]`**。
+  - 默认输出 **纯 ASCII 实体编码的 MathML**（自动将 `\mathbf{H}`、`\boldsymbol\theta` 转为标准 `mathvariant="bold"` / `"bold-italic"`，并**自动剔除公式末尾编号如 `(21)`、`\tag{21}` 与前后多余空格/占位框**，贴进 MathType 6.9 零报错、无乱码）；下拉框也可切换为 **纯 LaTeX**、**`$...$`**、**`\[...\]`**。
 
 ---
 

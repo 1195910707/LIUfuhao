@@ -422,6 +422,66 @@ class TestWebMath2Word(unittest.TestCase):
         self.assertTrue(eng.unload())
         self.assertFalse(eng.is_loaded)
 
+    def test_12_strip_eq_numbers_and_outer_spaces(self) -> None:
+        from math_converter import clean_latex_formula, normalize_mathml_for_mathtype
+
+        # 1. Exact user screenshot case: \mathbf{m}_D = \mathbf{R}\mathbf{m}_S + \mathbf{r} \times (\mathbf{R}\mathbf{f}_S). \tag{21}
+        tex_21 = r"\mathbf{m}_D = \mathbf{R}\mathbf{m}_S + \mathbf{r} \times (\mathbf{R}\mathbf{f}_S). \tag{21}"
+        mml_text, mml_payload = self.converter.format_for_mathtype(tex_21, fmt="mathml", display=True)
+        self.assertIsNotNone(mml_payload)
+        self.assertTrue(mml_text.startswith('<math xmlns="http://www.w3.org/1998/Math/MathML">'))
+        self.assertNotIn("<mtable", mml_text)
+        self.assertNotIn("<mtd", mml_text)
+        self.assertNotIn("<mspace", mml_text)
+        self.assertNotIn("(21)", mml_text)
+        self.assertNotIn("<mn>21</mn>", mml_text)
+        self.assertIn('mathvariant="bold"', mml_text)
+
+        raw_text, _ = self.converter.format_for_mathtype(tex_21, fmt="latex_raw", display=True)
+        self.assertEqual(raw_text, r"\mathbf{m}_D = \mathbf{R}\mathbf{m}_S + \mathbf{r} \times (\mathbf{R}\mathbf{f}_S).")
+
+        # 2. Leading/trailing spaces, \quad, \qquad, OCR eq numbers, equation/aligned wrappers
+        self.assertEqual(
+            clean_latex_formula(r"  \quad \mathbf{m}_D = \mathbf{R}\mathbf{m}_S \qquad (21)  "),
+            r"\mathbf{m}_D = \mathbf{R}\mathbf{m}_S",
+        )
+        self.assertEqual(
+            clean_latex_formula(r"E_{k+1} \leq (1 - a_k \mu) E_k + a_k \|\mathbf{H}\|_2 \|\boldsymbol{\xi}_k\|_2. (27)"),
+            r"E_{k+1} \leq (1 - a_k \mu) E_k + a_k \|\mathbf{H}\|_2 \|\boldsymbol{\xi}_k\|_2.",
+        )
+        self.assertEqual(
+            clean_latex_formula(r"\begin{equation} a = b \label{eq:1} \tag{3.2a} \end{equation}"),
+            "a = b",
+        )
+        self.assertEqual(
+            clean_latex_formula(r"\begin{aligned} { } & { a = b } \\ \end{aligned}"),
+            "a = b",
+        )
+
+        # 3. Raw MathJax <mlabeledtr> MathML with leading/trailing <mspace/>
+        raw_mlabeled = (
+            '<math xmlns="http://www.w3.org/1998/Math/MathML" display="block">'
+            '<mspace width="1em"/>'
+            '<mtable><mlabeledtr><mtd><mtext>(21)</mtext></mtd>'
+            '<mtd><mrow><mi>x</mi><mo>=</mo><mn>1</mn></mrow></mtd></mlabeledtr></mtable>'
+            '<mspace width="2em"/>'
+            '</math>'
+        )
+        norm_mlabeled = normalize_mathml_for_mathtype(raw_mlabeled)
+        self.assertNotIn("<mtable", norm_mlabeled)
+        self.assertNotIn("<mspace", norm_mlabeled)
+        self.assertNotIn("21", norm_mlabeled)
+        self.assertIn("<mi>x</mi><mo>=</mo><mn>1</mn>", norm_mlabeled)
+
+        # 4. Non-regression: legitimate parentheses in math MUST NOT be stripped
+        for keep_tex in (
+            r"y = f(1)",
+            r"y = x + (2)",
+            r"y = \sin(0)",
+            r"\mathbf{x} = (1, 2)",
+        ):
+            self.assertEqual(clean_latex_formula(keep_tex), keep_tex)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

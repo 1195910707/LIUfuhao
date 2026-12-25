@@ -154,7 +154,35 @@
       }
     }
 
-    return { tex, mathml, display };
+    return { tex: cleanLatexOffline(tex), mathml, display };
+  }
+
+  function cleanLatexOffline(raw) {
+    let s = (raw || '').replace(/\u00a0/g, ' ').replace(/[\u200b\ufeff]/g, '').trim();
+    if (!s) return '';
+    // Unwrap outer delimiters
+    const pairs = [['$$', '$$'], ['\\[', '\\]'], ['\\(', '\\)'], ['$', '$']];
+    for (const [o, c] of pairs) {
+      if (s.length > o.length + c.length && s.startsWith(o) && s.endsWith(c)) {
+        s = s.slice(o.length, s.length - c.length).trim();
+        break;
+      }
+    }
+    s = s.replace(/^\\begin\{equation\*?\}([\s\S]*?)\\end\{equation\*?\}$/, '$1').trim();
+    s = s.replace(/\\label\*?\{[^{}]*\}/g, '');
+    s = s.replace(/\\(?:nonumber|notag)\b/g, '');
+    s = s.replace(/\\tag\*?\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/g, '');
+    s = s.replace(/\\(?:l?eqno)\s+.*$/, '');
+    s = s.replace(/(?:\\qquad|\\quad|\\hfill|\\hspace\*?\{[^{}]*\}|\\[,;: ]|~|&)\s*(?:\\(?:text|mathrm|mbox)\s*\{[^{}]*\d+[^{}]*\}|\(\s*\d+(?:\.\d+)*[a-zA-Z]?\s*\)|（\s*\d+(?:\.\d+)*[a-zA-Z]?\s*）)\s*$/, '');
+    s = s.replace(/([.,;])\s*(?:\(\s*\d+(?:\.\d+)*[a-zA-Z]?\s*\)|（\s*\d+(?:\.\d+)*[a-zA-Z]?\s*）)\s*$/, '$1');
+    const sp = /^(?:[\s\u00a0]+|\\qquad|\\quad|\\enspace|\\thinspace|\\medspace|\\thickspace|\\hfill|\\hspace\*?\{[^{}]*\}|\\[,;:! ]|~)+/;
+    const spEnd = /(?:[\s\u00a0]+|\\qquad|\\quad|\\enspace|\\thinspace|\\medspace|\\thickspace|\\hfill|\\hspace\*?\{[^{}]*\}|\\[,;:! ]|~)+$/;
+    let prev = null;
+    while (prev !== s) {
+      prev = s;
+      s = s.replace(sp, '').replace(spEnd, '').trim();
+    }
+    return s;
   }
 
   function showToast(anchorEl, message, isError) {
@@ -194,10 +222,11 @@
   }
 
   function formatOffline(tex, mathml, fmt) {
+    const cleanTex = cleanLatexOffline(tex);
     if (fmt === 'mathml' && mathml) return mathml;
-    if (fmt === 'latex_inline' && tex) return `$${tex}$`;
-    if (fmt === 'latex_display' && tex) return `\\[${tex}\\]`;
-    return tex || mathml;
+    if (fmt === 'latex_inline' && cleanTex) return `$${cleanTex}$`;
+    if (fmt === 'latex_display' && cleanTex) return `\\[${cleanTex}\\]`;
+    return cleanTex || mathml;
   }
 
   // Synchronously block native word-selection on the 2nd mousedown over a formula

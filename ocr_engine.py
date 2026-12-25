@@ -46,7 +46,9 @@ def _clean_decoded_tex(tex: str) -> str:
     s = re.sub(r"\\kern\s+([0-9.])", r"\\kern\1", s)
     # Collapse multiple spaces
     s = re.sub(r"\s{2,}", " ", s)
-    return s.strip()
+    from math_converter import clean_latex_formula
+
+    return clean_latex_formula(s, strip_eq_number=True)
 
 
 def preprocess_formula_image(pil_img: Image.Image) -> np.ndarray:

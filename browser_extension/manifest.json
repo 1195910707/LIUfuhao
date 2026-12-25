@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WebMath2Word — 双击抓取 MathType 公式源码",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "在任意网页上双击公式（KaTeX / MathJax / 知乎 / ChatGPT / Gemini / Wikipedia），静默复制 MathType 源码（MathML / LaTeX）。",
   "permissions": ["storage", "scripting"],
   "host_permissions": [

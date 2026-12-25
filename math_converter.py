@@ -64,11 +64,207 @@ _ACCENT_MAP = {
 _INLINE_LIMIT_OPS = {"∑", "∏", "∫", "lim", "min", "max", "inf", "sup", "arg", "det", "limsup", "liminf"}
 
 
-def normalize_mathml_for_mathtype(mathml_str: str) -> str:
+_EQ_NUM_RE = re.compile(
+    r"^(?:\(\s*(?:\d+(?:\.\d+)*[a-zA-Z]?|[A-Z]\.\d+[a-zA-Z]?)\s*\)"
+    r"|（\s*(?:\d+(?:\.\d+)*[a-zA-Z]?|[A-Z]\.\d+[a-zA-Z]?)\s*）"
+    r"|\[\s*(?:\d+(?:\.\d+)*[a-zA-Z]?|[A-Z]\.\d+[a-zA-Z]?)\s*\])$"
+)
+
+_SPACING_CMD_LIST = (
+    r"\\qquad|\\quad|\\enspace|\\thinspace|\\medspace|\\thickspace|\\hfill"
+    r"|\\hspace\*?\{[^{}]*\}"
+    r"|\\kern\s*[+-]?[0-9.]+[a-zA-Z]+"
+    r"|\\mkern\s*[+-]?[0-9.]+[a-zA-Z]+"
+    r"|\\[,;:! ]"
+    r"|~"
+)
+_LEADING_SPACE_RE = re.compile(rf"^(?:[\s\u00a0\u200b\ufeff]+|{_SPACING_CMD_LIST})+")
+_TRAILING_SPACE_RE = re.compile(rf"(?:[\s\u00a0\u200b\ufeff]+|{_SPACING_CMD_LIST})+$")
+
+_EQ_NUM_CORE = r"(?:\d+(?:\.\d+)*[a-zA-Z]?|[A-Z]\.\d+[a-zA-Z]?)"
+_EQ_NUM_END = (
+    rf"(?:\\(?:text|mathrm|mbox)\s*\{{[^{{}}]*{_EQ_NUM_CORE}[^{{}}]*\}}"
+    rf"|\(\s*{_EQ_NUM_CORE}\s*\)|（\s*{_EQ_NUM_CORE}\s*）|\[\s*{_EQ_NUM_CORE}\s*\])"
+)
+_TRAILING_EXPLICIT_EQNUM_RE = re.compile(
+    rf"(?:\\qquad|\\quad|\\hfill|\\hspace\*?\{{[^{{}}]*\}}|\\[,;: ]|~|&)\s*{_EQ_NUM_END}\s*$"
+)
+_TRAILING_PUNCT_EQNUM_RE = re.compile(rf"([.,;])\s*{_EQ_NUM_END}\s*$")
+_TRAILING_BARE_EQNUM_RE = re.compile(rf"\s+{_EQ_NUM_END}\s*$")
+_LEADING_EQNUM_RE = re.compile(
+    rf"^(?:\(\s*{_EQ_NUM_CORE}\s*\)|（\s*{_EQ_NUM_CORE}\s*）)\s*(?:\\qquad|\\quad|\\hspace\*?\{{[^{{}}]*\}}|\\[,;: ]|~|\s)+\s*"
+)
+_HAS_REL_RE = re.compile(r"(=|\\leq|\\geq|\\le\b|\\ge\b|<|>|\\approx|\\equiv|\\propto|\\to\b|\\in\b)")
+_FUNC_OR_OP_BEFORE_RE = re.compile(
+    r"(?:[+\-*/=<>]|\\(?:times|cdot|pm|mp|sin|cos|tan|cot|sec|csc|log|ln|exp|det|dim|min|max|sup|inf|arg|lim)|(?<![A-Za-z\\])[fghpqFGHPQ])\s*$"
+)
+
+
+def _strip_cmd_with_braces(text: str, cmd: str) -> str:
+    """Remove all occurrences of \\cmd{...} or \\cmd*{...} supporting nested braces."""
+    pat = re.compile(re.escape(cmd) + r"\*?\s*\{")
+    while True:
+        m = pat.search(text)
+        if not m:
+            break
+        start = m.start()
+        idx = m.end()
+        depth = 1
+        while idx < len(text) and depth > 0:
+            if text[idx] == "{":
+                depth += 1
+            elif text[idx] == "}":
+                depth -= 1
+            idx += 1
+        text = text[:start] + text[idx:]
+    return text
+
+
+def clean_latex_formula(tex: str, strip_eq_number: bool = True) -> str:
+    """Clean outer delimiters, spacing commands, and equation numbers from LaTeX."""
+    s = (tex or "").replace("\u00a0", " ").replace("\u200b", "").replace("\ufeff", "").strip()
+    if not s:
+        return ""
+
+    # Unwrap outer math delimiters if present
+    for open_d, close_d in (("$$", "$$"), (r"\[", r"\]"), (r"\(", r"\)"), ("$", "$")):
+        if len(s) > len(open_d) + len(close_d) and s.startswith(open_d) and s.endswith(close_d):
+            s = s[len(open_d):-len(close_d)].strip()
+            break
+
+    # Unwrap \begin{equation} / \begin{equation*}
+    eq_m = re.match(r"^\\begin\{equation\*?\}([\s\S]*?)\\end\{equation\*?\}$", s)
+    if eq_m:
+        s = eq_m.group(1).strip()
+
+    # Unwrap degenerate single-row \begin{aligned} / \begin{align*} from OCR
+    al_m = re.match(r"^\\begin\{(aligned|align\*?)\}([\s\S]*?)\\end\{\1\}$", s)
+    if al_m:
+        inner = re.sub(r"\\\\\s*$", "", al_m.group(2).strip()).strip()
+        if r"\\" not in inner:
+            inner = re.sub(r"^(?:\{\s*\}\s*)?&\s*", "", inner).strip()
+            if inner.startswith("{") and inner.endswith("}"):
+                inner = inner[1:-1].strip()
+            s = inner
+
+    # Always remove labels/tags that don't render in MathType
+    s = _strip_cmd_with_braces(s, r"\label")
+    s = re.sub(r"\\(?:nonumber|notag)\b", "", s)
+
+    if strip_eq_number:
+        s = _strip_cmd_with_braces(s, r"\tag")
+        s = re.sub(r"\\(?:l?eqno)\s+.*$", "", s)
+        s = _TRAILING_EXPLICIT_EQNUM_RE.sub("", s)
+        s = _TRAILING_PUNCT_EQNUM_RE.sub(r"\1", s)
+        if _HAS_REL_RE.search(s):
+            bm = _TRAILING_BARE_EQNUM_RE.search(s)
+            if bm and not _FUNC_OR_OP_BEFORE_RE.search(s[:bm.start()]):
+                s = s[:bm.start()]
+        s = _LEADING_EQNUM_RE.sub("", s)
+
+    # Iteratively strip leading and trailing spacing commands and whitespace
+    prev = None
+    while prev != s:
+        prev = s
+        s = _LEADING_SPACE_RE.sub("", s)
+        s = _TRAILING_SPACE_RE.sub("", s)
+        s = s.strip()
+
+    return s
+
+
+def _is_empty_or_space_mml(el: etree._Element) -> bool:
+    tag = _localname(el)
+    if tag in ("mspace", "mphantom"):
+        return True
+    if tag == "mtext":
+        return not (el.text or "").replace("\u00a0", " ").strip() and len(el) == 0
+    if tag == "mrow":
+        return all(_is_empty_or_space_mml(c) for c in el if isinstance(c.tag, str)) and not (el.text or "").strip()
+    return False
+
+
+def _trim_outer_mathml_spaces(container: etree._Element) -> None:
+    """Recursively remove leading/trailing <mspace> and boundary whitespace in MathML."""
+    children = [c for c in container if isinstance(c.tag, str)]
+    while children and _is_empty_or_space_mml(children[0]):
+        container.remove(children[0])
+        children = [c for c in container if isinstance(c.tag, str)]
+    while children and _is_empty_or_space_mml(children[-1]):
+        container.remove(children[-1])
+        children = [c for c in container if isinstance(c.tag, str)]
+
+    if len(children) == 1 and _localname(children[0]) == "mrow":
+        _trim_outer_mathml_spaces(children[0])
+
+
+def _trim_boundary_text_leaves(root: etree._Element) -> None:
+    """Trim leading whitespace on first text leaf and trailing whitespace on last text leaf."""
+    leaves = [
+        el for el in root.iter()
+        if isinstance(el.tag, str) and _localname(el) in ("mi", "mn", "mo", "mtext") and el.text
+    ]
+    if leaves:
+        leaves[0].text = leaves[0].text.lstrip(" \t\r\n\u00a0")
+        leaves[-1].text = leaves[-1].text.rstrip(" \t\r\n\u00a0")
+
+
+def _strip_tagged_eq_tables(root: etree._Element, strip_eq_number: bool = True) -> None:
+    """Unwrap Temml/MathJax equation-number tables (<mtable>) so MathType has no empty slots."""
+    for mtable in list(root.iter(f"{{{MML_NS}}}mtable")):
+        rows = [c for c in mtable if isinstance(c.tag, str) and _localname(c) in ("mtr", "mlabeledtr")]
+        if len(rows) != 1:
+            continue
+        row = rows[0]
+        row_tag = _localname(row)
+        row_cls = (row.get("class") or "").lower()
+        cells = [c for c in row if isinstance(c.tag, str) and _localname(c) == "mtd"]
+        if not cells:
+            continue
+
+        is_tag_row = ("tml-tageqn" in row_cls) or (row_tag == "mlabeledtr")
+        if row_tag == "mlabeledtr" and strip_eq_number:
+            cells = cells[1:]
+        elif strip_eq_number:
+            filtered = []
+            for idx, cell in enumerate(cells):
+                # Drop empty padding cells
+                cell_txt = "".join(cell.itertext()).replace("\u00a0", " ").strip()
+                if not cell_txt and len(cell) == 0:
+                    continue
+                if all(_is_empty_or_space_mml(c) for c in cell if isinstance(c.tag, str)) and not cell_txt:
+                    continue
+                # Drop tml-tag cells or outer equation-number-only cells
+                has_tml_tag = any(
+                    isinstance(el.tag, str) and "tml-tag" in (el.get("class") or "").lower()
+                    for el in cell.iter()
+                )
+                is_outer_cell = (idx == 0 or idx == len(cells) - 1)
+                if has_tml_tag or (is_tag_row and _EQ_NUM_RE.match(cell_txt)) or (is_outer_cell and _EQ_NUM_RE.match(cell_txt)):
+                    continue
+                filtered.append(cell)
+            cells = filtered
+
+        if len(cells) == 1 and (is_tag_row or len(row) > 1):
+            parent = mtable.getparent()
+            if parent is None:
+                continue
+            pos = list(parent).index(mtable)
+            parent.remove(mtable)
+            for offset, child in enumerate(list(cells[0])):
+                parent.insert(pos + offset, child)
+
+
+def normalize_mathml_for_mathtype(mathml_str: str, strip_eq_number: bool = True) -> str:
     """Normalize Presentation MathML into MathType 6.9-safe ASCII-entity MathML."""
     root = etree.fromstring(mathml_str.encode("utf-8"))
 
+    # Unwrap Temml/MathJax equation-number tables BEFORE stripping class attributes
+    _strip_tagged_eq_tables(root, strip_eq_number=strip_eq_number)
+    _trim_outer_mathml_spaces(root)
+
     # Remove Temml/HTML CSS attributes that MathType 6.9 dislikes
+    root.attrib.pop("display", None)
     for el in root.iter():
         if not isinstance(el.tag, str):
             continue
@@ -96,6 +292,8 @@ def normalize_mathml_for_mathtype(mathml_str: str) -> str:
                         el.set("mathvariant", "bold")
                     elif any_italic:
                         el.set("mathvariant", "italic")
+
+    _trim_boundary_text_leaves(root)
 
     # Ensure clean MathML namespace on root
     if not root.nsmap.get(None):
@@ -836,7 +1034,7 @@ class MathConverter:
 
         Returns (clipboard_text, mathml_payload_or_none).
         """
-        clean_tex = (tex or "").strip()
+        clean_tex = clean_latex_formula(tex or "", strip_eq_number=True)
         if fmt not in MATHTYPE_FORMATS:
             fmt = DEFAULT_MATHTYPE_FORMAT
 
@@ -847,7 +1045,7 @@ class MathConverter:
                 mml_str = raw_mathml
             else:
                 raise ValueError("公式内容为空，无法生成 MathML")
-            norm_mml = normalize_mathml_for_mathtype(mml_str)
+            norm_mml = normalize_mathml_for_mathtype(mml_str, strip_eq_number=True)
             return norm_mml, norm_mml
 
         if fmt == "latex_raw":
