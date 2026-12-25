@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "WebMath2Word — 双击抓取 MathType 公式源码",
+  "version": "1.0.1",
+  "description": "在任意网页上双击公式（KaTeX / MathJax / 知乎 / ChatGPT / Gemini / Wikipedia），静默复制 MathType 源码（MathML / LaTeX）。",
+  "permissions": ["storage", "scripting"],
+  "host_permissions": [
+    "http://127.0.0.1:17892/*",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "WebMath2Word 公式抓取",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "all_frames": true,
+      "js": ["page_bridge.js"],
+      "world": "MAIN",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "all_frames": true,
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+# Project task note (local only)
+GEMINI_TASK.md
+
+# Local downloaded offline OCR models (~114 MB)
+models/
+
+# Node.js dependencies
+node_modules/
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Temporary / generated outputs & logs
+*.docx
+*.log
+*.tmp
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

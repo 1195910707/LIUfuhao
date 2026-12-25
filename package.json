@@ -1,0 +1,9 @@
+{
+  "name": "webmath2word",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Convert webpage LaTeX/KaTeX/MathJax formulas into native Microsoft Word OMML equations.",
+  "dependencies": {
+    "temml": "^0.14.1"
+  }
+}

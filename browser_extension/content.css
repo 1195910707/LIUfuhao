@@ -1,0 +1,46 @@
+.katex:hover,
+.katex-display:hover,
+mjx-container:hover,
+.MathJax:hover,
+.MathJax_Display:hover,
+.ztext-math:hover,
+.mwe-math-element:hover {
+  outline: 1px dashed rgba(96, 165, 250, 0.7) !important;
+  outline-offset: 2px !important;
+  border-radius: 4px !important;
+  cursor: pointer !important;
+}
+
+.wm2w-flash {
+  outline: 2px solid #2563eb !important;
+  outline-offset: 2px !important;
+  border-radius: 4px !important;
+  transition: outline-color 0.3s ease !important;
+}
+
+.wm2w-toast {
+  position: fixed;
+  z-index: 2147483647;
+  background: rgba(15, 23, 42, 0.94);
+  color: #f8fafc;
+  border: 1px solid rgba(96, 165, 250, 0.7);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.wm2w-toast.wm2w-toast-show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.wm2w-toast.wm2w-toast-err {
+  border-color: rgba(248, 113, 113, 0.85);
+}

@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <style>
+    body {
+      width: 280px;
+      margin: 0;
+      padding: 14px;
+      font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+      font-size: 13px;
+      color: #1e293b;
+      background: #f8fafc;
+    }
+    .title {
+      font-weight: 700;
+      font-size: 14px;
+      color: #0f172a;
+      margin-bottom: 10px;
+    }
+    .status {
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      margin-bottom: 12px;
+      background: #e2e8f0;
+      color: #334155;
+    }
+    .status.ok {
+      background: #dcfce7;
+      color: #166534;
+    }
+    .row {
+      margin-bottom: 10px;
+    }
+    label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+    select {
+      width: 100%;
+      margin-top: 5px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+    }
+    .hint {
+      font-size: 11px;
+      color: #64748b;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div class="title">WebMath2Word 公式抓取</div>
+  <div id="status" class="status">正在检测桌面端连接...</div>
+  <div class="row">
+    <label>
+      <input type="checkbox" id="chkEnabled" checked>
+      <span>开启网页双击抓取公式源码</span>
+    </label>
+  </div>
+  <div class="row">
+    <div>输出格式偏好：</div>
+    <select id="selFormat">
+      <option value="">跟随桌面端设置（推荐）</option>
+      <option value="mathml">MathML（贴进 MathType 6.9）</option>
+      <option value="latex_raw">LaTeX 纯源码</option>
+      <option value="latex_inline">LaTeX 行内 ($...$)</option>
+      <option value="latex_display">LaTeX 行间 (\[...\])</option>
+    </select>
+  </div>
+  <div class="hint">
+    双击网页上的任意公式，即可静默复制源码。<br>
+    若遇到图片公式，可在任意软件按 <b>Alt+Q</b> 框选截图识别。
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
