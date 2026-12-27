@@ -24,3 +24,6 @@ env/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Standalone sub-project (separate Git repository)
+word_sci_ai/
