@@ -10,7 +10,11 @@ from dataclasses import dataclass
 from typing import List, Tuple
 
 TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*|\s+|[^\w\s]")
-PLACEHOLDER_RE = re.compile(r"\[\[(?:CITE|FIELD|EQ|OBJ|PARA)_\d+(?::[^\]]*)?\]\]")
+PLACEHOLDER_RE = re.compile(r"\[\[((?:CITE|FIELD|EQ|OBJ|PARA)_\d+)(?::[^\]]*)?\]\]")
+PARA_TOKEN_RE = re.compile(r"\[\[PARA_\d+(?::[^\]]*)?\]\]")
+DIFF_TOKEN_RE = re.compile(
+    r"\[\[(?:CITE|FIELD|EQ|OBJ|PARA)_\d+(?::[^\]]*)?\]\]|[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*|\s+|[^\w\s]"
+)
 
 
 @dataclass
@@ -58,46 +62,55 @@ def compute_char_edits(orig: str, new: str) -> List[CharEdit]:
     return edits
 
 
+def _extract_token_id(token: str) -> str:
+    m = PLACEHOLDER_RE.fullmatch(token.strip())
+    return m.group(1) if m else token.strip()
+
+
+def format_text_for_display(text: str) -> str:
+    """Normalize [[PARA_N]] tokens to newlines for clean preview and diffing."""
+    return PARA_TOKEN_RE.sub("\n", text or "")
+
+
 def validate_placeholders(
     orig_tokenized: str,
     polished_tokenized: str,
     expected_tokens: List[str],
 ) -> Tuple[bool, str, List[str]]:
     """
-    Verify that every expected placeholder token appears in `polished_tokenized`
-    with exact string match, exact count (1 each), and exact order, and split
-    `polished_tokenized` into `len(expected_tokens) + 1` editable prose segments.
+    Verify that every expected placeholder ID appears in `polished_tokenized`
+    with exact count (1 each) and exact order, and split `polished_tokenized`
+    into `len(expected_tokens) + 1` editable prose segments.
     """
+    matches = list(PLACEHOLDER_RE.finditer(polished_tokenized))
     if not expected_tokens:
-        found = PLACEHOLDER_RE.findall(polished_tokenized)
-        if found:
-            return False, f"模型意外生成了占位符: {found[0]}", []
+        if matches:
+            return False, f"模型意外生成了占位符: {matches[0].group(0)}", []
         return True, "", [polished_tokenized]
 
-    found_tokens = PLACEHOLDER_RE.findall(polished_tokenized)
-    if found_tokens != expected_tokens:
-        missing = [t for t in expected_tokens if t not in found_tokens]
-        extra = [t for t in found_tokens if t not in expected_tokens]
+    expected_ids = [_extract_token_id(t) for t in expected_tokens]
+    found_ids = [m.group(1) for m in matches]
+
+    if found_ids != expected_ids:
+        missing = [tok for tok, tid in zip(expected_tokens, expected_ids) if tid not in found_ids]
+        extra = [m.group(0) for m in matches if m.group(1) not in expected_ids]
         if missing:
             return False, f"模型丢失了受保护占位符: {missing[0]}", []
         if extra:
             return False, f"模型篡改或新增了占位符: {extra[0]}", []
-        if len(found_tokens) != len(expected_tokens):
+        if len(found_ids) != len(expected_ids):
             return (
                 False,
-                f"占位符数量不匹配（预期 {len(expected_tokens)} 个，实际 {len(found_tokens)} 个）",
+                f"占位符数量不匹配（预期 {len(expected_ids)} 个，实际 {len(found_ids)} 个）",
                 [],
             )
         return False, "占位符顺序被打乱，已阻止写入以保护引文/公式", []
 
     segments: List[str] = []
     cursor = 0
-    for token in expected_tokens:
-        idx = polished_tokenized.find(token, cursor)
-        if idx == -1:
-            return False, f"未能定位占位符: {token}", []
-        segments.append(polished_tokenized[cursor:idx])
-        cursor = idx + len(token)
+    for m in matches:
+        segments.append(polished_tokenized[cursor : m.start()])
+        cursor = m.end()
     segments.append(polished_tokenized[cursor:])
 
     if len(segments) != len(expected_tokens) + 1:
@@ -130,10 +143,10 @@ def _format_display_segment(text: str, css_class: str = "") -> str:
 
 def render_html_diff(orig_text: str, polished_text: str) -> str:
     """Render word-level redline diff as clean HTML for PyQt5 QTextBrowser."""
-    orig_tokens = tokenize_words(orig_text)
-    new_tokens = tokenize_words(polished_text)
-    orig_strs = [t[0] for t in orig_tokens]
-    new_strs = [t[0] for t in new_tokens]
+    orig_norm = format_text_for_display(orig_text)
+    new_norm = format_text_for_display(polished_text)
+    orig_strs = [m.group(0) for m in DIFF_TOKEN_RE.finditer(orig_norm)]
+    new_strs = [m.group(0) for m in DIFF_TOKEN_RE.finditer(new_norm)]
 
     matcher = difflib.SequenceMatcher(a=orig_strs, b=new_strs, autojunk=False)
     chunks: List[str] = []
@@ -158,10 +171,10 @@ def render_html_diff(orig_text: str, polished_text: str) -> str:
 <style>
 body {{
   font-family: "Segoe UI", "Times New Roman", "Microsoft YaHei UI", sans-serif;
-  font-size: 13.5px;
-  line-height: 1.65;
+  font-size: 13px;
+  line-height: 160%;
   color: #1E293B;
-  margin: 4px 6px;
+  margin: 6px 8px;
   word-wrap: break-word;
 }}
 .diff-del {{

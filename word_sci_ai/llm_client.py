@@ -10,7 +10,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import requests
 
-from config_store import normalize_chat_completions_url
+from config_store import get_active_profile, normalize_chat_completions_url
+from dsh_backend import DshBackendError, stream_dsh_completion, test_dsh_connection
 
 
 class LLMClientError(Exception):
@@ -72,6 +73,9 @@ def stream_chat_completion(
         "temperature": temperature,
         "stream": True,
     }
+    effort = (profile.get("reasoning_effort") or "").strip().lower()
+    if effort and effort != "default":
+        payload["reasoning_effort"] = "none" if effort == "off" else effort
 
     collected: List[str] = []
     reasoning_notified = False
@@ -152,6 +156,9 @@ def test_connection(profile: Dict) -> Tuple[bool, str]:
         "temperature": 0,
         "stream": False,
     }
+    effort = (profile.get("reasoning_effort") or "").strip().lower()
+    if effort and effort != "default":
+        payload["reasoning_effort"] = "none" if effort == "off" else effort
 
     t0 = time.perf_counter()
     try:
@@ -167,3 +174,51 @@ def test_connection(profile: Dict) -> Tuple[bool, str]:
         return True, f"连接成功 ({elapsed} ms) · 模型响应: {reply or 'OK'}"
     except Exception as e:
         return False, f"连接失败: {e}"
+
+
+def stream_llm(
+    cfg: Dict,
+    messages: List[Dict[str, str]],
+    on_chunk: Optional[Callable[[str], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
+    on_reasoning_hint: Optional[Callable[[], None]] = None,
+) -> str:
+    """Unified streaming LLM dispatcher supporting DeepSeek Harness and OpenAI-compatible APIs."""
+    if cfg.get("backend") == "deepseek-harness":
+        dsh_cfg = cfg.get("dsh") or {}
+        try:
+            return stream_dsh_completion(
+                provider=str(dsh_cfg.get("provider") or "workbuddy-global"),
+                model=str(dsh_cfg.get("model") or "deepseek-v4.1-flash"),
+                messages=messages,
+                on_chunk=on_chunk,
+                cancel_event=cancel_event,
+                on_reasoning_hint=on_reasoning_hint,
+                custom_path=str(dsh_cfg.get("cli_path") or ""),
+                timeout=int(dsh_cfg.get("timeout", 180)),
+                reasoning_effort=str(dsh_cfg.get("reasoning_effort") or ""),
+            )
+        except DshBackendError as exc:
+            raise LLMClientError(str(exc)) from exc
+
+    profile = get_active_profile(cfg)
+    return stream_chat_completion(
+        profile,
+        messages,
+        on_chunk=on_chunk,
+        cancel_event=cancel_event,
+        on_reasoning_hint=on_reasoning_hint,
+    )
+
+
+def test_llm_connection(cfg: Dict) -> Tuple[bool, str]:
+    """Unified connection test for active backend (DeepSeek Harness or OpenAI API)."""
+    if cfg.get("backend") == "deepseek-harness":
+        dsh_cfg = cfg.get("dsh") or {}
+        return test_dsh_connection(
+            provider=str(dsh_cfg.get("provider") or "workbuddy-global"),
+            model=str(dsh_cfg.get("model") or "deepseek-v4.1-flash"),
+            custom_path=str(dsh_cfg.get("cli_path") or ""),
+            reasoning_effort=str(dsh_cfg.get("reasoning_effort") or ""),
+        )
+    return test_connection(get_active_profile(cfg))

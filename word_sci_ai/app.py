@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import sys
 import threading
@@ -28,7 +29,9 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
+    QStackedWidget,
     QSystemTrayIcon,
     QTabWidget,
     QTextBrowser,
@@ -43,8 +46,9 @@ from config_store import (
     load_config,
     save_config,
 )
-from diff_utils import render_html_diff, validate_placeholders
-from llm_client import stream_chat_completion, test_connection
+from diff_utils import format_text_for_display, render_html_diff, validate_placeholders
+from dsh_backend import EFFORT_LABELS, EFFORT_ORDER, load_dsh_model_catalog
+from llm_client import stream_llm, test_llm_connection
 from local_server import send_local_command, start_command_server
 from prompts import (
     POLISH_LEVELS,
@@ -230,9 +234,9 @@ class StreamLLMWorker(QThread):
     finished_ok = pyqtSignal(str)
     failed = pyqtSignal(str)
 
-    def __init__(self, profile: Dict, messages: List[Dict[str, str]]) -> None:
+    def __init__(self, cfg_snapshot: Dict, messages: List[Dict[str, str]]) -> None:
         super().__init__()
-        self.profile = profile
+        self.cfg_snapshot = cfg_snapshot
         self.messages = messages
         self.cancel_event = threading.Event()
 
@@ -241,8 +245,8 @@ class StreamLLMWorker(QThread):
 
     def run(self) -> None:
         try:
-            full_text = stream_chat_completion(
-                self.profile,
+            full_text = stream_llm(
+                self.cfg_snapshot,
                 self.messages,
                 on_chunk=self.chunk_received.emit,
                 cancel_event=self.cancel_event,
@@ -256,12 +260,12 @@ class StreamLLMWorker(QThread):
 class TestConnWorker(QThread):
     done = pyqtSignal(bool, str)
 
-    def __init__(self, profile: Dict) -> None:
+    def __init__(self, cfg_snapshot: Dict) -> None:
         super().__init__()
-        self.profile = profile
+        self.cfg_snapshot = cfg_snapshot
 
     def run(self) -> None:
-        ok, msg = test_connection(self.profile)
+        ok, msg = test_llm_connection(self.cfg_snapshot)
         self.done.emit(ok, msg)
 
 
@@ -282,6 +286,7 @@ class WordSciAISidebar(QMainWindow):
         self.review_items: List[Dict[str, str]] = []
         self._last_word_geom = None
         self._last_topmost: Optional[bool] = None
+        self.dsh_catalog: Dict = {"detected": {}, "providers": [], "models": [], "free_count": 0}
 
         self.setWindowTitle("SCI AI 论文写作助手")
         self.setWindowIcon(_create_app_icon())
@@ -290,6 +295,7 @@ class WordSciAISidebar(QMainWindow):
 
         self._build_ui()
         self._build_tray()
+        self._refresh_dsh_catalog(auto_select=True)
         self._load_settings_into_ui()
 
         self.command_signal.connect(self._handle_remote_command)
@@ -312,16 +318,45 @@ class WordSciAISidebar(QMainWindow):
 
         # Header status bar
         header = QHBoxLayout()
+        header.setSpacing(6)
         self.word_status_lbl = QLabel("🔍 正在检测 Word 窗口...")
         self.word_status_lbl.setStyleSheet("color: #475569; font-weight: 600; font-size: 12px;")
-        self.word_status_lbl.setWordWrap(True)
+        self.word_status_lbl.setWordWrap(False)
+        self.word_status_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         header.addWidget(self.word_status_lbl, 1)
 
         self.hide_btn = QPushButton("隐藏")
-        self.hide_btn.setFixedWidth(54)
+        self.hide_btn.setMinimumWidth(56)
         self.hide_btn.clicked.connect(self.hide)
         header.addWidget(self.hide_btn)
         main_layout.addLayout(header)
+
+        # Quick Model Switcher bar (always accessible)
+        model_bar = QHBoxLayout()
+        model_bar.setSpacing(6)
+        self.quick_backend_lbl = QLabel("⚡ DSH")
+        self.quick_backend_lbl.setObjectName("BadgeInfo")
+        model_bar.addWidget(self.quick_backend_lbl)
+
+        self.quick_model_combo = QComboBox()
+        self.quick_model_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.quick_model_combo.setMinimumContentsLength(14)
+        self.quick_model_combo.currentIndexChanged.connect(self._on_quick_model_changed)
+        model_bar.addWidget(self.quick_model_combo, 1)
+
+        self.quick_effort_combo = QComboBox()
+        self.quick_effort_combo.setToolTip("调整当前模型的推理/思考强度")
+        self.quick_effort_combo.setMinimumWidth(98)
+        self.quick_effort_combo.setMaximumWidth(122)
+        self.quick_effort_combo.currentIndexChanged.connect(lambda: self._on_effort_changed("quick"))
+        model_bar.addWidget(self.quick_effort_combo)
+
+        self.quick_refresh_btn = QPushButton("🔄")
+        self.quick_refresh_btn.setToolTip("重新扫描 DeepSeek Harness 模型列表")
+        self.quick_refresh_btn.setFixedWidth(34)
+        self.quick_refresh_btn.clicked.connect(lambda: self._refresh_dsh_catalog(auto_select=False))
+        model_bar.addWidget(self.quick_refresh_btn)
+        main_layout.addLayout(model_bar)
 
         self.tabs = QTabWidget()
         main_layout.addWidget(self.tabs, 1)
@@ -350,7 +385,8 @@ class WordSciAISidebar(QMainWindow):
 
         self.prot_badge = QLabel("未读取选区")
         self.prot_badge.setObjectName("BadgeInfo")
-        top_row.addWidget(self.prot_badge)
+        self.prot_badge.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        top_row.addWidget(self.prot_badge, 1)
         cap_lay.addLayout(top_row)
 
         self.rev_warn_lbl = QLabel("")
@@ -419,6 +455,7 @@ class WordSciAISidebar(QMainWindow):
 
         self.ph_status_lbl = QLabel("等待润色")
         self.ph_status_lbl.setObjectName("BadgeInfo")
+        self.ph_status_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         res_header.addWidget(self.ph_status_lbl, 1)
         lay.addLayout(res_header)
 
@@ -520,25 +557,103 @@ class WordSciAISidebar(QMainWindow):
         lay.setContentsMargins(4, 8, 4, 4)
         lay.setSpacing(8)
 
-        # API profile card
+        # Backend / Model card
         api_card = QFrame()
         api_card.setProperty("class", "Card")
         api_lay = QVBoxLayout(api_card)
         api_lay.setContentsMargins(10, 10, 10, 10)
         api_lay.setSpacing(6)
 
+        mode_row = QHBoxLayout()
+        self.backend_group = QButtonGroup(self)
+        self.dsh_mode_btn = QPushButton("⚡ DeepSeek Harness 直连（免填 Key）")
+        self.dsh_mode_btn.setObjectName("PillBtn")
+        self.dsh_mode_btn.setCheckable(True)
+        self.api_mode_btn = QPushButton("🔌 OpenAI 兼容 API（手填 Key）")
+        self.api_mode_btn.setObjectName("PillBtn")
+        self.api_mode_btn.setCheckable(True)
+        self.backend_group.addButton(self.dsh_mode_btn)
+        self.backend_group.addButton(self.api_mode_btn)
+        self.dsh_mode_btn.clicked.connect(lambda: self._on_backend_mode_switched("deepseek-harness"))
+        self.api_mode_btn.clicked.connect(lambda: self._on_backend_mode_switched("openai-api"))
+        mode_row.addWidget(self.dsh_mode_btn, 1)
+        mode_row.addWidget(self.api_mode_btn, 1)
+        api_lay.addLayout(mode_row)
+
+        self.backend_stack = QStackedWidget()
+
+        # Page 0: DeepSeek Harness direct integration
+        dsh_page = QWidget()
+        dsh_lay = QVBoxLayout(dsh_page)
+        dsh_lay.setContentsMargins(0, 4, 0, 0)
+        dsh_lay.setSpacing(6)
+
+        self.dsh_detect_lbl = QLabel("🔍 正在扫描本地 DeepSeek Harness...")
+        self.dsh_detect_lbl.setObjectName("BadgeInfo")
+        self.dsh_detect_lbl.setWordWrap(True)
+        dsh_lay.addWidget(self.dsh_detect_lbl)
+
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(QLabel("渠道:"))
+        self.dsh_provider_combo = QComboBox()
+        self.dsh_provider_combo.currentIndexChanged.connect(self._apply_dsh_model_filter)
+        filter_row.addWidget(self.dsh_provider_combo, 1)
+        dsh_lay.addLayout(filter_row)
+
+        search_row = QHBoxLayout()
+        search_row.addWidget(QLabel("搜索:"))
+        self.dsh_search_edit = QLineEdit()
+        self.dsh_search_edit.setPlaceholderText("输入关键词筛选模型（如：免费、deepseek、gemini、gpt、claude）")
+        self.dsh_search_edit.textChanged.connect(self._apply_dsh_model_filter)
+        search_row.addWidget(self.dsh_search_edit, 1)
+        dsh_lay.addLayout(search_row)
+
+        dsh_lay.addWidget(QLabel("选择 DeepSeek Harness 模型:"))
+        self.dsh_model_combo = QComboBox()
+        self.dsh_model_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.dsh_model_combo.setMinimumContentsLength(20)
+        self.dsh_model_combo.currentIndexChanged.connect(self._on_dsh_model_selected)
+        dsh_lay.addWidget(self.dsh_model_combo)
+
+        dsh_eff_row = QHBoxLayout()
+        dsh_eff_row.addWidget(QLabel("推理强度:"))
+        self.dsh_effort_combo = QComboBox()
+        self.dsh_effort_combo.currentIndexChanged.connect(lambda: self._on_effort_changed("dsh"))
+        dsh_eff_row.addWidget(self.dsh_effort_combo, 1)
+        dsh_lay.addLayout(dsh_eff_row)
+
+        dsh_btn_row = QHBoxLayout()
+        self.dsh_rescan_btn = QPushButton("🔄 重新扫描")
+        self.dsh_rescan_btn.clicked.connect(lambda: self._refresh_dsh_catalog(auto_select=False))
+        dsh_btn_row.addWidget(self.dsh_rescan_btn)
+        self.dsh_test_btn = QPushButton("🔌 测试连接")
+        self.dsh_test_btn.clicked.connect(self._on_test_connection)
+        dsh_btn_row.addWidget(self.dsh_test_btn)
+        self.dsh_save_btn = QPushButton("💾 保存配置")
+        self.dsh_save_btn.setObjectName("PrimaryBtn")
+        self.dsh_save_btn.clicked.connect(self._on_save_settings)
+        dsh_btn_row.addWidget(self.dsh_save_btn, 1)
+        dsh_lay.addLayout(dsh_btn_row)
+        self.backend_stack.addWidget(dsh_page)
+
+        # Page 1: OpenAI-compatible API
+        api_page = QWidget()
+        api_page_lay = QVBoxLayout(api_page)
+        api_page_lay.setContentsMargins(0, 4, 0, 0)
+        api_page_lay.setSpacing(6)
+
         prof_row = QHBoxLayout()
         prof_row.addWidget(QLabel("当前配置:"))
         self.profile_combo = QComboBox()
         self.profile_combo.currentIndexChanged.connect(self._on_profile_changed)
         prof_row.addWidget(self.profile_combo, 1)
-        api_lay.addLayout(prof_row)
+        api_page_lay.addLayout(prof_row)
 
-        api_lay.addWidget(QLabel("Base URL (OpenAI 兼容):"))
+        api_page_lay.addWidget(QLabel("Base URL (OpenAI 兼容):"))
         self.base_url_edit = QLineEdit()
-        api_lay.addWidget(self.base_url_edit)
+        api_page_lay.addWidget(self.base_url_edit)
 
-        api_lay.addWidget(QLabel("API Key:"))
+        api_page_lay.addWidget(QLabel("API Key:"))
         key_row = QHBoxLayout()
         self.api_key_edit = QLineEdit()
         self.api_key_edit.setEchoMode(QLineEdit.Password)
@@ -551,7 +666,7 @@ class WordSciAISidebar(QMainWindow):
             )
         )
         key_row.addWidget(self.show_key_btn)
-        api_lay.addLayout(key_row)
+        api_page_lay.addLayout(key_row)
 
         model_row = QHBoxLayout()
         model_row.addWidget(QLabel("Model:"))
@@ -562,7 +677,14 @@ class WordSciAISidebar(QMainWindow):
         self.temp_spin.setRange(0.0, 1.5)
         self.temp_spin.setSingleStep(0.1)
         model_row.addWidget(self.temp_spin)
-        api_lay.addLayout(model_row)
+        api_page_lay.addLayout(model_row)
+
+        api_eff_row = QHBoxLayout()
+        api_eff_row.addWidget(QLabel("推理强度:"))
+        self.api_effort_combo = QComboBox()
+        self.api_effort_combo.currentIndexChanged.connect(lambda: self._on_effort_changed("api"))
+        api_eff_row.addWidget(self.api_effort_combo, 1)
+        api_page_lay.addLayout(api_eff_row)
 
         test_row = QHBoxLayout()
         self.test_conn_btn = QPushButton("🔌 测试连接")
@@ -572,7 +694,10 @@ class WordSciAISidebar(QMainWindow):
         self.save_cfg_btn.setObjectName("PrimaryBtn")
         self.save_cfg_btn.clicked.connect(self._on_save_settings)
         test_row.addWidget(self.save_cfg_btn, 1)
-        api_lay.addLayout(test_row)
+        api_page_lay.addLayout(test_row)
+        self.backend_stack.addWidget(api_page)
+
+        api_lay.addWidget(self.backend_stack)
 
         self.conn_status_lbl = QLabel("")
         self.conn_status_lbl.setWordWrap(True)
@@ -700,8 +825,222 @@ class WordSciAISidebar(QMainWindow):
             self._last_topmost = should_topmost
             set_window_topmost(my_hwnd, should_topmost)
 
-    # --- Settings helpers ---
+    # --- Settings & DeepSeek Harness helpers ---
+    def _refresh_dsh_catalog(self, auto_select: bool = False) -> None:
+        custom_path = str((self.cfg.get("dsh") or {}).get("cli_path") or "")
+        self.dsh_catalog = load_dsh_model_catalog(custom_path=custom_path)
+        det = self.dsh_catalog.get("detected") or {}
+        models = self.dsh_catalog.get("models") or []
+        providers = self.dsh_catalog.get("providers") or []
+        free_cnt = int(self.dsh_catalog.get("free_count") or 0)
+
+        if det.get("installed"):
+            inst_dir = det.get("install_dir") or "已检测到"
+            self.dsh_detect_lbl.setText(
+                f"✅ 已直连 DeepSeek Harness ({inst_dir}) · 共 {len(models)} 个模型（{free_cnt} 个免费 0x）"
+            )
+            self.dsh_detect_lbl.setObjectName("BadgeOk")
+        else:
+            self.dsh_detect_lbl.setText(
+                "⚠️ 未检测到本地 DeepSeek Harness，请安装客户端或切换右侧「OpenAI 兼容 API」"
+            )
+            self.dsh_detect_lbl.setObjectName("BadgeWarn")
+        self.dsh_detect_lbl.style().polish(self.dsh_detect_lbl)
+
+        # Populate provider filter
+        prev_prov = self.dsh_provider_combo.currentData()
+        self.dsh_provider_combo.blockSignals(True)
+        self.dsh_provider_combo.clear()
+        self.dsh_provider_combo.addItem(f"全部渠道 ({len(models)})", "")
+        for p in providers:
+            free_tag = f" · {p['free_count']} 免费" if p.get("free_count") else ""
+            self.dsh_provider_combo.addItem(
+                f"{p['label']} ({p['total_count']}{free_tag})", p["id"]
+            )
+        if prev_prov:
+            idx = self.dsh_provider_combo.findData(prev_prov)
+            if idx >= 0:
+                self.dsh_provider_combo.setCurrentIndex(idx)
+        self.dsh_provider_combo.blockSignals(False)
+
+        if auto_select and det.get("installed") and models:
+            cur_prov = (self.cfg.get("dsh") or {}).get("provider", "")
+            cur_mod = (self.cfg.get("dsh") or {}).get("model", "")
+            cur_key = f"{cur_prov}::{cur_mod}"
+            if not any(m["key"] == cur_key for m in models):
+                first_free = next((m for m in models if m["free"] and not m["is_official"]), models[0])
+                self.cfg.setdefault("dsh", {})["provider"] = first_free["provider"]
+                self.cfg["dsh"]["model"] = first_free["id"]
+
+        self._apply_dsh_model_filter()
+        self._sync_quick_model_bar()
+
+    def _apply_dsh_model_filter(self) -> None:
+        prov_filter = self.dsh_provider_combo.currentData() or ""
+        kw = self.dsh_search_edit.text().strip().lower()
+        models = self.dsh_catalog.get("models") or []
+
+        filtered = []
+        for m in models:
+            if prov_filter and m["provider"] != prov_filter:
+                continue
+            if kw:
+                hay = f"{m['display_label']} {m['id']} {m['provider']}".lower()
+                if kw not in hay:
+                    continue
+            filtered.append(m)
+
+        dsh_cfg = self.cfg.get("dsh") or {}
+        target_key = f"{dsh_cfg.get('provider', '')}::{dsh_cfg.get('model', '')}"
+
+        self.dsh_model_combo.blockSignals(True)
+        self.dsh_model_combo.clear()
+        for m in filtered:
+            self.dsh_model_combo.addItem(m["display_label"], m["key"])
+        idx = self.dsh_model_combo.findData(target_key)
+        if idx >= 0:
+            self.dsh_model_combo.setCurrentIndex(idx)
+        self.dsh_model_combo.blockSignals(False)
+
+    def _on_dsh_model_selected(self) -> None:
+        key = self.dsh_model_combo.currentData()
+        if not key or "::" not in key:
+            return
+        prov, mid = key.split("::", 1)
+        self.cfg.setdefault("dsh", {})["provider"] = prov
+        self.cfg["dsh"]["model"] = mid
+        self._sync_quick_model_bar()
+        save_config(self.cfg)
+
+    def _get_active_effort_options(self) -> tuple[list[str], str, str]:
+        """Return (supported_efforts, default_effort, current_effort) for active backend/model."""
+        backend = self.cfg.get("backend", "deepseek-harness")
+        if backend == "deepseek-harness":
+            dsh_cfg = self.cfg.get("dsh") or {}
+            key = f"{dsh_cfg.get('provider', '')}::{dsh_cfg.get('model', '')}"
+            meta = next((m for m in (self.dsh_catalog.get("models") or []) if m["key"] == key), None)
+            supported = list((meta or {}).get("supported_efforts") or [])
+            if not supported:
+                supported = list(EFFORT_ORDER)
+            default_eff = str((meta or {}).get("default_effort") or "")
+            current_eff = str(dsh_cfg.get("reasoning_effort") or "default").strip().lower() or "default"
+            return supported, default_eff, current_eff
+
+        profile = get_active_profile(self.cfg)
+        current_eff = str(profile.get("reasoning_effort") or "default").strip().lower() or "default"
+        return list(EFFORT_ORDER), "", current_eff
+
+    def _populate_effort_combos(self) -> None:
+        supported, default_eff, current_eff = self._get_active_effort_options()
+        if current_eff != "default" and current_eff not in supported:
+            current_eff = "default"
+            if self.cfg.get("backend") == "deepseek-harness":
+                self.cfg.setdefault("dsh", {})["reasoning_effort"] = "default"
+            else:
+                get_active_profile(self.cfg)["reasoning_effort"] = "default"
+
+        default_label = f"默认 ({default_eff})" if default_eff else "默认"
+        items = [("default", default_label)] + [
+            (e, EFFORT_LABELS.get(e, e.upper())) for e in supported
+        ]
+
+        for combo, prefix in (
+            (self.quick_effort_combo, "推理: "),
+            (self.dsh_effort_combo, ""),
+            (self.api_effort_combo, ""),
+        ):
+            combo.blockSignals(True)
+            combo.clear()
+            for val, lbl in items:
+                combo.addItem(f"{prefix}{lbl}", val)
+            idx = combo.findData(current_eff)
+            combo.setCurrentIndex(idx if idx >= 0 else 0)
+            combo.blockSignals(False)
+
+    def _on_effort_changed(self, source: str) -> None:
+        if source == "quick":
+            val = self.quick_effort_combo.currentData()
+        elif source == "dsh":
+            val = self.dsh_effort_combo.currentData()
+        else:
+            val = self.api_effort_combo.currentData()
+        effort = str(val or "default").strip().lower() or "default"
+
+        if self.cfg.get("backend") == "deepseek-harness":
+            self.cfg.setdefault("dsh", {})["reasoning_effort"] = effort
+        else:
+            get_active_profile(self.cfg)["reasoning_effort"] = effort
+
+        self._populate_effort_combos()
+        save_config(self.cfg)
+
+    def _sync_quick_model_bar(self) -> None:
+        backend = self.cfg.get("backend", "deepseek-harness")
+        self.quick_model_combo.blockSignals(True)
+        self.quick_model_combo.clear()
+        if backend == "deepseek-harness":
+            self.quick_backend_lbl.setText("⚡ DSH")
+            self.quick_refresh_btn.setVisible(True)
+            models = self.dsh_catalog.get("models") or []
+            for m in models:
+                self.quick_model_combo.addItem(m["display_label"], m["key"])
+            dsh_cfg = self.cfg.get("dsh") or {}
+            target_key = f"{dsh_cfg.get('provider', '')}::{dsh_cfg.get('model', '')}"
+            idx = self.quick_model_combo.findData(target_key)
+            if idx >= 0:
+                self.quick_model_combo.setCurrentIndex(idx)
+        else:
+            self.quick_backend_lbl.setText("🔌 API")
+            self.quick_refresh_btn.setVisible(False)
+            for p in self.cfg.get("profiles") or []:
+                self.quick_model_combo.addItem(f"{p['name']} ({p.get('model', '')})", p["id"])
+            idx = self.quick_model_combo.findData(self.cfg.get("active_profile_id"))
+            if idx >= 0:
+                self.quick_model_combo.setCurrentIndex(idx)
+        self.quick_model_combo.blockSignals(False)
+        self._populate_effort_combos()
+
+    def _on_quick_model_changed(self) -> None:
+        val = self.quick_model_combo.currentData()
+        if not val:
+            return
+        if self.cfg.get("backend") == "deepseek-harness":
+            if "::" in val:
+                prov, mid = val.split("::", 1)
+                self.cfg.setdefault("dsh", {})["provider"] = prov
+                self.cfg["dsh"]["model"] = mid
+                self.dsh_model_combo.blockSignals(True)
+                idx = self.dsh_model_combo.findData(val)
+                if idx >= 0:
+                    self.dsh_model_combo.setCurrentIndex(idx)
+                self.dsh_model_combo.blockSignals(False)
+        else:
+            self.cfg["active_profile_id"] = val
+            self.profile_combo.blockSignals(True)
+            idx = self.profile_combo.findData(val)
+            if idx >= 0:
+                self.profile_combo.setCurrentIndex(idx)
+            self.profile_combo.blockSignals(False)
+            self._populate_profile_fields()
+        self._populate_effort_combos()
+        save_config(self.cfg)
+
+    def _on_backend_mode_switched(self, backend: str) -> None:
+        self.cfg["backend"] = backend
+        is_dsh = backend == "deepseek-harness"
+        self.dsh_mode_btn.setChecked(is_dsh)
+        self.api_mode_btn.setChecked(not is_dsh)
+        self.backend_stack.setCurrentIndex(0 if is_dsh else 1)
+        self._sync_quick_model_bar()
+        save_config(self.cfg)
+
     def _load_settings_into_ui(self) -> None:
+        backend = self.cfg.get("backend", "deepseek-harness")
+        is_dsh = backend == "deepseek-harness"
+        self.dsh_mode_btn.setChecked(is_dsh)
+        self.api_mode_btn.setChecked(not is_dsh)
+        self.backend_stack.setCurrentIndex(0 if is_dsh else 1)
+
         self.profile_combo.blockSignals(True)
         self.profile_combo.clear()
         for p in self.cfg["profiles"]:
@@ -716,6 +1055,7 @@ class WordSciAISidebar(QMainWindow):
         self.glossary_edit.setPlainText("\n".join(self.cfg.get("glossary", [])))
         self.dock_cb.setChecked(self.cfg["ui"].get("dock_to_word", True))
         self.width_spin.setValue(int(self.cfg["ui"].get("sidebar_width", 450)))
+        self._sync_quick_model_bar()
 
     def _populate_profile_fields(self) -> None:
         pid = self.profile_combo.currentData()
@@ -728,8 +1068,20 @@ class WordSciAISidebar(QMainWindow):
     def _on_profile_changed(self) -> None:
         self.cfg["active_profile_id"] = self.profile_combo.currentData()
         self._populate_profile_fields()
+        self._sync_quick_model_bar()
 
     def _collect_current_profile_into_cfg(self) -> Dict:
+        if self.cfg.get("backend") == "deepseek-harness":
+            key = self.dsh_model_combo.currentData()
+            if key and "::" in key:
+                prov, mid = key.split("::", 1)
+                self.cfg.setdefault("dsh", {})["provider"] = prov
+                self.cfg["dsh"]["model"] = mid
+            eff = self.dsh_effort_combo.currentData()
+            if eff:
+                self.cfg.setdefault("dsh", {})["reasoning_effort"] = str(eff)
+            return get_active_profile(self.cfg)
+
         pid = self.profile_combo.currentData()
         self.cfg["active_profile_id"] = pid
         for p in self.cfg["profiles"]:
@@ -738,6 +1090,9 @@ class WordSciAISidebar(QMainWindow):
                 p["api_key"] = self.api_key_edit.text().strip()
                 p["model"] = self.model_edit.text().strip()
                 p["temperature"] = float(self.temp_spin.value())
+                eff = self.api_effort_combo.currentData()
+                if eff:
+                    p["reasoning_effort"] = str(eff)
                 return p
         return get_active_profile(self.cfg)
 
@@ -753,21 +1108,24 @@ class WordSciAISidebar(QMainWindow):
         self.cfg["ui"]["sidebar_width"] = int(self.width_spin.value())
         self.cfg["ui"]["attach_summary_comment"] = self.attach_comment_cb.isChecked()
         save_config(self.cfg)
+        self._sync_quick_model_bar()
         self._last_word_geom = None
         self.conn_status_lbl.setText("✅ 配置已保存至 config.json")
         self.conn_status_lbl.setStyleSheet("color: #047857; font-size: 12px;")
 
     def _on_test_connection(self) -> None:
-        profile = dict(self._collect_current_profile_into_cfg())
+        self._collect_current_profile_into_cfg()
         self.test_conn_btn.setEnabled(False)
-        self.conn_status_lbl.setText("⏳ 正在测试 API 连接...")
+        self.dsh_test_btn.setEnabled(False)
+        self.conn_status_lbl.setText("⏳ 正在测试模型连接...")
         self.conn_status_lbl.setStyleSheet("color: #475569; font-size: 12px;")
-        self.test_worker = TestConnWorker(profile)
+        self.test_worker = TestConnWorker(copy.deepcopy(self.cfg))
         self.test_worker.done.connect(self._on_test_done)
         self.test_worker.start()
 
     def _on_test_done(self, ok: bool, msg: str) -> None:
         self.test_conn_btn.setEnabled(True)
+        self.dsh_test_btn.setEnabled(True)
         self.conn_status_lbl.setText(("✅ " if ok else "❌ ") + msg)
         self.conn_status_lbl.setStyleSheet(
             f"color: {'#047857' if ok else '#B91C1C'}; font-size: 12px;"
@@ -792,7 +1150,9 @@ class WordSciAISidebar(QMainWindow):
         c_eq = snap.counts.get("eq", 0)
         c_obj = snap.counts.get("obj", 0)
         mode_tag = "自动识别当前段" if snap.auto_expanded_paragraph else "已选中区域"
-        self.prot_badge.setText(f"🔒 {mode_tag} · {c_cite} 引文 · {c_eq} 公式 · {c_obj} 对象")
+        badge_txt = f"🔒 {mode_tag} · {c_cite} 引文 · {c_eq} 公式 · {c_obj} 对象"
+        self.prot_badge.setText(badge_txt)
+        self.prot_badge.setToolTip(badge_txt)
 
         if snap.has_existing_revisions:
             self.rev_warn_lbl.setText(
@@ -832,10 +1192,11 @@ class WordSciAISidebar(QMainWindow):
                 return
 
         profile = self._collect_current_profile_into_cfg()
-        if not profile.get("api_key") and "127.0.0.1" not in profile.get("base_url", ""):
-            QMessageBox.information(self, "需要配置 API", "请先在「设置与术语」选项卡中填写 API Key 并保存。")
-            self.tabs.setCurrentIndex(2)
-            return
+        if self.cfg.get("backend") == "openai-api":
+            if not profile.get("api_key") and "127.0.0.1" not in profile.get("base_url", ""):
+                QMessageBox.information(self, "需要配置 API", "请先在「设置与术语」选项卡中填写 API Key 并保存。")
+                self.tabs.setCurrentIndex(2)
+                return
 
         level = self._selected_polish_level()
         section = self.section_combo.currentData() or "general"
@@ -864,7 +1225,7 @@ class WordSciAISidebar(QMainWindow):
         self.start_polish_btn.style().polish(self.start_polish_btn)
         self.ph_status_lbl.setText("⏳ 正在连接模型润色...")
 
-        self.polish_worker = StreamLLMWorker(profile, messages)
+        self.polish_worker = StreamLLMWorker(copy.deepcopy(self.cfg), messages)
         self.polish_worker.reasoning_started.connect(
             lambda: self.ph_status_lbl.setText("🧠 模型深度思考中...")
         )
@@ -878,9 +1239,9 @@ class WordSciAISidebar(QMainWindow):
         self.polished_body = body
         self.polished_notes = notes
         self.ph_status_lbl.setText("✍️ 正在流式生成...")
-        self.plain_result_edit.setPlainText(body)
+        self.plain_result_edit.setPlainText(format_text_for_display(body))
         if self.snapshot:
-            self.diff_browser.setHtml(render_html_diff(self.snapshot.display_text, body))
+            self.diff_browser.setHtml(render_html_diff(self.snapshot.tokenized_text, body))
         if notes:
             self.notes_box.setPlainText(notes)
 
@@ -907,10 +1268,12 @@ class WordSciAISidebar(QMainWindow):
 
         if ok:
             self.ph_status_lbl.setText("✅ 引文/公式占位符 100% 完整")
+            self.ph_status_lbl.setToolTip("所有引文、公式与对象占位符均完整保留")
             self.ph_status_lbl.setObjectName("BadgeOk")
             self.apply_track_btn.setEnabled(not self.snapshot.has_existing_revisions)
         else:
             self.ph_status_lbl.setText(f"⚠️ {err_msg}")
+            self.ph_status_lbl.setToolTip(err_msg)
             self.ph_status_lbl.setObjectName("BadgeErr")
             self.apply_track_btn.setEnabled(False)
         self.ph_status_lbl.style().polish(self.ph_status_lbl)
@@ -932,13 +1295,13 @@ class WordSciAISidebar(QMainWindow):
         self.view_mode_btn.setText("切换: 红线对比" if show_plain else "切换: 纯文本")
         if show_plain:
             self.diff_browser.hide()
-            self.plain_result_edit.setPlainText(self.polished_body)
+            self.plain_result_edit.setPlainText(format_text_for_display(self.polished_body))
             self.plain_result_edit.show()
         else:
             self.plain_result_edit.hide()
             if self.snapshot:
                 self.diff_browser.setHtml(
-                    render_html_diff(self.snapshot.display_text, self.polished_body)
+                    render_html_diff(self.snapshot.tokenized_text, self.polished_body)
                 )
             self.diff_browser.show()
 
@@ -992,10 +1355,11 @@ class WordSciAISidebar(QMainWindow):
                 return
 
         profile = self._collect_current_profile_into_cfg()
-        if not profile.get("api_key") and "127.0.0.1" not in profile.get("base_url", ""):
-            QMessageBox.information(self, "需要配置 API", "请先在「设置与术语」中填写 API Key。")
-            self.tabs.setCurrentIndex(2)
-            return
+        if self.cfg.get("backend") == "openai-api":
+            if not profile.get("api_key") and "127.0.0.1" not in profile.get("base_url", ""):
+                QMessageBox.information(self, "需要配置 API", "请先在「设置与术语」中填写 API Key。")
+                self.tabs.setCurrentIndex(2)
+                return
 
         focus = self.rev_focus_combo.currentData() or "comprehensive"
         messages = build_review_messages(
@@ -1006,7 +1370,7 @@ class WordSciAISidebar(QMainWindow):
         self.rev_list.clear()
         self.rev_status_lbl.setText("⏳ 正在进行审稿人视角分析...")
 
-        self.review_worker = StreamLLMWorker(profile, messages)
+        self.review_worker = StreamLLMWorker(copy.deepcopy(self.cfg), messages)
         self.review_worker.finished_ok.connect(self._on_review_finished)
         self.review_worker.failed.connect(self._on_review_failed)
         self.review_worker.start()

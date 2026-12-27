@@ -19,6 +19,7 @@ DEFAULT_PROFILES: List[Dict[str, Any]] = [
         "api_key": "",
         "model": "deepseek-chat",
         "temperature": 0.3,
+        "reasoning_effort": "default",
         "timeout": 120,
     },
     {
@@ -28,6 +29,7 @@ DEFAULT_PROFILES: List[Dict[str, Any]] = [
         "api_key": "",
         "model": "gpt-4o",
         "temperature": 0.3,
+        "reasoning_effort": "default",
         "timeout": 120,
     },
     {
@@ -37,6 +39,7 @@ DEFAULT_PROFILES: List[Dict[str, Any]] = [
         "api_key": "",
         "model": "Qwen/Qwen2.5-72B-Instruct",
         "temperature": 0.3,
+        "reasoning_effort": "default",
         "timeout": 120,
     },
     {
@@ -46,11 +49,20 @@ DEFAULT_PROFILES: List[Dict[str, Any]] = [
         "api_key": "ollama",
         "model": "qwen2.5:14b",
         "temperature": 0.3,
+        "reasoning_effort": "default",
         "timeout": 180,
     },
 ]
 
 DEFAULT_CONFIG: Dict[str, Any] = {
+    "backend": "deepseek-harness",
+    "dsh": {
+        "provider": "workbuddy-global",
+        "model": "deepseek-v4.1-flash",
+        "reasoning_effort": "default",
+        "cli_path": "",
+        "timeout": 180,
+    },
     "active_profile_id": "deepseek",
     "profiles": copy.deepcopy(DEFAULT_PROFILES),
     "glossary": [],
@@ -82,6 +94,19 @@ def _merge_defaults(loaded: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(loaded, dict):
         return cfg
 
+    if loaded.get("backend") in ("deepseek-harness", "openai-api"):
+        cfg["backend"] = loaded["backend"]
+
+    if isinstance(loaded.get("dsh"), dict):
+        dsh_loaded = loaded["dsh"]
+        cfg["dsh"]["provider"] = str(dsh_loaded.get("provider") or cfg["dsh"]["provider"]).strip()
+        cfg["dsh"]["model"] = str(dsh_loaded.get("model") or cfg["dsh"]["model"]).strip()
+        cfg["dsh"]["reasoning_effort"] = (
+            str(dsh_loaded.get("reasoning_effort") or "default").strip().lower() or "default"
+        )
+        cfg["dsh"]["cli_path"] = str(dsh_loaded.get("cli_path") or "").strip()
+        cfg["dsh"]["timeout"] = max(30, min(600, int(dsh_loaded.get("timeout", 180))))
+
     if isinstance(loaded.get("active_profile_id"), str) and loaded["active_profile_id"]:
         cfg["active_profile_id"] = loaded["active_profile_id"]
 
@@ -98,6 +123,9 @@ def _merge_defaults(loaded: Dict[str, Any]) -> Dict[str, Any]:
                     "api_key": str(p.get("api_key") or ""),
                     "model": str(p.get("model") or ""),
                     "temperature": float(p.get("temperature", 0.3)),
+                    "reasoning_effort": (
+                        str(p.get("reasoning_effort") or "default").strip().lower() or "default"
+                    ),
                     "timeout": int(p.get("timeout", 120)),
                 }
             )

@@ -6,14 +6,14 @@
 - **引文与公式绝对保护**：自动识别并锁定 **Zotero / EndNote 引文域代码**、**MathType 6 公式**、**Word 原生公式 (OMath)**、图片与脚注，模型输出后逐一校验占位符完整性。
 - **原生修订模式（Track Changes）**：以词级红线对比写入 Word 修订模式，并包裹在单个 `UndoRecord` 中（支持 `Ctrl+Z` 一键整体撤销）。
 - **审稿人视角批注**：不改原文，直接在对应句子旁插入 Word 原生批注。
-- **OpenAI 兼容接口**：支持 DeepSeek、OpenAI、硅基流动、各类中转及本地 Ollama，支持自定义领域术语表（Glossary）。
+- **DeepSeek Harness 直连（免填 API Key）**：自动检测本机 DeepSeek Harness 客户端并加载其中的全部模型（WorkBuddy 国际/国内、Magpie、DeepSeek 官方账号等），支持按渠道/关键词搜索、顶部快捷切换以及**动态调节推理/思考强度（Default / Off / Low / Medium / High / XHigh / Max）**；也支持手动配置 OpenAI 兼容接口（DeepSeek、OpenAI、硅基流动、Ollama），支持自定义领域术语表（Glossary）。
 
 ## 快速开始
 
 1. 双击运行 `install.bat`（自动编译 64 位 Word Ribbon 加载项并注册到当前用户 `HKCU`，无需管理员权限）。
 2. 重启 Microsoft Word，即可在顶部菜单栏看到 **「SCI AI」** 选项卡。
 3. 点击任意按钮即可自动拉起侧边栏（也可手动双击 `start_silent.vbs` 无黑框启动，或 `start.bat` 调试启动）。
-4. 在「⚙ 设置与术语」中填入你的 API Key 并点击「测试连接」和「保存配置」。
+4. 若本机已安装 **DeepSeek Harness**，侧边栏会自动直连并列出所有可用模型，无需填写 API Key 即可直接在顶部下拉框或「⚙ 设置与术语」中切换使用；如需使用自定义 OpenAI API，也可切换为「OpenAI 兼容 API」模式填写 Key。
 
 ## 卸载
 

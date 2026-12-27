@@ -68,9 +68,9 @@ def get_word_app(app_override: Any = None) -> Any:
         ) from exc
 
 
-def _sanitize_label(text: str, max_len: int = 36) -> str:
+def _sanitize_label(text: str, max_len: int = 32) -> str:
     cleaned = re.sub(r"[\r\n\t\x01-\x1f]+", " ", text or "").strip()
-    cleaned = cleaned.replace("]]", "]").replace("[[", "[")
+    cleaned = cleaned.replace("[", "(").replace("]", ")")
     if len(cleaned) > max_len:
         cleaned = cleaned[: max_len - 1].rstrip() + "…"
     return cleaned
@@ -191,7 +191,7 @@ def extract_selection(app_override: Any = None) -> SelectionSnapshot:
                         start=f_start,
                         end=f_end,
                         kind=kind,
-                        display=_sanitize_label(vis_text) or "[域]",
+                        display=_sanitize_label(vis_text),
                         token="",
                     )
                 )
@@ -336,7 +336,7 @@ def extract_selection(app_override: Any = None) -> SelectionSnapshot:
             plain_parts.append("\n")
         else:
             disp_parts.append(sp.token)
-            plain_parts.append(sp.display if sp.kind == "cite" else " ")
+            plain_parts.append((sp.display or " ") if sp.kind in ("cite", "field") else " ")
 
     tail_txt = aligned_segments[-1].text
     tok_parts.append(tail_txt)

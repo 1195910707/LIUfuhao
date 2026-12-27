@@ -17,6 +17,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config_store import load_config, normalize_chat_completions_url, save_config
 from diff_utils import compute_char_edits, render_html_diff, validate_placeholders
+from dsh_backend import (
+    build_dsh_overlay_yaml,
+    detect_dsh,
+    load_dsh_model_catalog,
+    test_dsh_connection,
+)
 from local_server import send_local_command, start_command_server
 from prompts import (
     build_polish_messages,
@@ -25,6 +31,7 @@ from prompts import (
     parse_review_response,
 )
 from word_bridge import (
+    _sanitize_label,
     apply_polished_with_track_changes,
     apply_reviewer_comments,
     extract_selection,
@@ -50,9 +57,11 @@ def test_config_store() -> None:
         p = os.path.join(td, "cfg.json")
         cfg = load_config(p)
         cfg["glossary"] = ["PINN", "L-BFGS"]
+        cfg["dsh"]["reasoning_effort"] = "high"
         save_config(cfg, p)
         loaded = load_config(p)
         assert loaded["glossary"] == ["PINN", "L-BFGS"]
+        assert loaded["dsh"]["reasoning_effort"] == "high"
     print("  -> OK")
 
 
@@ -84,6 +93,18 @@ def test_diff_and_placeholders() -> None:
 
     html_out = render_html_diff(orig_tok, good_tok)
     assert "diff-del" in html_out and "diff-ins" in html_out and "ph-badge" in html_out
+    assert "line-height: 160%" in html_out and "line-height: 1." not in html_out
+
+    # Regression: IEEE brackets sanitized + tolerant label omission + [[PARA_N]] normalization in diff
+    assert _sanitize_label("[1-3]") == "(1-3)"
+    assert _sanitize_label("") == ""
+    ieee_tokens = ["[[CITE_0: (1)]]", "[[FIELD_0]]", "[[PARA_0]]"]
+    ieee_orig = f"We show {ieee_tokens[0]} and {ieee_tokens[1]}.{ieee_tokens[2]}Next line."
+    ieee_pol_omitted = "We demonstrate [[CITE_0]] and [[FIELD_0]].[[PARA_0]]Next sentence."
+    ok4, err4, segs4 = validate_placeholders(ieee_orig, ieee_pol_omitted, ieee_tokens)
+    assert ok4 and not err4 and segs4 == ["We demonstrate ", " and ", ".", "Next sentence."]
+    html_para = render_html_diff(ieee_orig, ieee_pol_omitted)
+    assert "[[PARA_" not in html_para
     print("  -> OK")
 
 
@@ -220,10 +241,66 @@ def test_isolated_word_com() -> None:
                 pass
 
 
+def test_dsh_backend_detection_and_catalog() -> None:
+    print("[6/7] Testing dsh_backend detection, catalog & overlay YAML...")
+    det = detect_dsh()
+    assert det["installed"], f"Expected DeepSeek Harness to be detected, got {det}"
+    assert det["mode"] == "electron-direct", f"Unexpected mode: {det['mode']}"
+
+    cat = load_dsh_model_catalog(det)
+    models = cat["models"]
+    providers = {p["id"] for p in cat["providers"]}
+    assert len(models) >= 50, f"Expected >=50 DSH models, got {len(models)}"
+    assert {"workbuddy-global", "workbuddy", "magpie", "deepseek-account"}.issubset(providers)
+    assert cat["free_count"] >= 4
+
+    for prov, mod in (
+        ("workbuddy-global", "deepseek-v4.1-flash"),
+        ("workbuddy", "hy4free"),
+        ("magpie", "gemini-web/gemini-4-neon"),
+        ("deepseek-account", "deepseek-flash"),
+    ):
+        yml = build_dsh_overlay_yaml(prov, mod, det["dsh_home"])
+        assert "\r\n" not in yml, "Overlay YAML must be LF-only"
+        assert "agent-default-model" in yml
+        assert f"provider: {prov}" in yml
+        assert f"model: {mod}" in yml
+        if prov in ("workbuddy", "workbuddy-global"):
+            assert "file:///" in yml and "- insert:" in yml
+
+    # Verify per-model supported_efforts parsing and reasoningEffort overlay injection
+    astra = next((m for m in models if m["key"] == "magpie-responses::codex/gpt-6.3-astra"), None)
+    if astra is not None:
+        assert {"low", "medium", "high", "xhigh", "max"}.issubset(set(astra["supported_efforts"])), (
+            f"Unexpected astra efforts: {astra['supported_efforts']}"
+        )
+    wb_with_eff = [m for m in models if m["provider"] == "workbuddy-global" and m.get("supported_efforts")]
+    assert len(wb_with_eff) >= 1, "Expected WorkBuddy models with parsed supported_efforts"
+
+    yml_high = build_dsh_overlay_yaml(
+        "magpie-responses", "codex/gpt-6.3-astra", det["dsh_home"], reasoning_effort="high"
+    )
+    assert "reasoningEffort: high" in yml_high
+    yml_def = build_dsh_overlay_yaml(
+        "magpie-responses", "codex/gpt-6.3-astra", det["dsh_home"], reasoning_effort="default"
+    )
+    assert "reasoningEffort:" not in yml_def
+    print(f"  -> OK ({len(models)} models, {cat['free_count']} free 0x)")
+
+
+def test_dsh_live_ping() -> None:
+    print("[7/7] Testing live DeepSeek Harness 0x free model ping (reasoning_effort=low)...")
+    ok, msg = test_dsh_connection("workbuddy-global", "deepseek-v4.1-flash", reasoning_effort="low")
+    assert ok, f"DSH live ping failed: {msg}"
+    print(f"  -> OK ({msg})")
+
+
 if __name__ == "__main__":
     test_config_store()
     test_diff_and_placeholders()
     test_prompts()
     test_local_server()
     test_isolated_word_com()
+    test_dsh_backend_detection_and_catalog()
+    test_dsh_live_ping()
     print("\nALL WORD_SCI_AI VERIFICATION TESTS PASSED!")
