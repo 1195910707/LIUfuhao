@@ -482,6 +482,62 @@ class TestWebMath2Word(unittest.TestCase):
         ):
             self.assertEqual(clean_latex_formula(keep_tex), keep_tex)
 
+    def test_13_mathtype_script_mpadded_and_aligned(self) -> None:
+        import re
+        from math_converter import normalize_mathml_for_mathtype
+
+        # 1. Exact user formula with \mathcal, \mathbf, \mathrm, \begin{aligned}, and \tag{1}
+        tex = (
+            r"\begin{aligned}"
+            r" \mathcal{S} &= \mathcal{E}(\mathcal{D}_{\mathrm{src}}), \quad \mathcal{G} = \mathcal{P}(\mathbf{P}), \quad \mathbf{J}_0 = \mathcal{C}(\mathcal{D}_{\mathrm{cal}}), \\"
+            r" \mathbf{T}_{F,k}^{\mathrm{cmd}} &= \mathcal{U}(\mathcal{S}, \mathcal{G}, \mathbf{J}_0; s_k, \mathcal{W}_k, \mathbf{x}_k)."
+            r" \end{aligned} \tag{1}"
+        )
+        mml_text, mml_payload = self.converter.format_for_mathtype(tex, fmt="mathml", display=True)
+        self.assertIsNotNone(mml_payload)
+        self.assertNotIn("<mpadded", mml_text)
+        self.assertNotIn("<mphantom", mml_text)
+        self.assertNotIn("<menclose", mml_text)
+        self.assertNotIn("(1)", mml_text)
+
+        # Every numeric entity must be BMP (<= 0xFFFF) so MathType 6.9 never renders black diamonds
+        for code_str in re.findall(r"&#(\d+);", mml_text):
+            self.assertLessEqual(int(code_str), 0xFFFF, f"Found non-BMP entity &#{code_str};")
+
+        for ch_sym in ("S", "D", "G", "P", "C", "U", "W"):
+            self.assertIn(f'<mi mathvariant="script">{ch_sym}</mi>', mml_text)
+        self.assertIn("<mi>&#8496;</mi>", mml_text)  # BMP U+2130 script E
+        for roman in ("src", "cal", "cmd"):
+            self.assertIn(f'<mi mathvariant="normal">{roman}</mi>', mml_text)
+        self.assertIn('columnalign="right"', mml_text)
+        self.assertIn('columnalign="left"', mml_text)
+        etree.fromstring(mml_text.encode("ascii"))
+
+        # 2. All Plane-1 math styles (\mathbb, \mathfrak, \mathsf, \mathtt, \boldsymbol)
+        styles_tex = r"\mathbb{R}, \mathbb{E}, \mathfrak{g}, \mathsf{T}, \mathtt{x}, \boldsymbol{\theta}"
+        styles_mml, _ = self.converter.format_for_mathtype(styles_tex, fmt="mathml", display=False)
+        for code_str in re.findall(r"&#(\d+);", styles_mml):
+            self.assertLessEqual(int(code_str), 0xFFFF, f"Found non-BMP entity &#{code_str};")
+        self.assertIn('<mi mathvariant="double-struck">E</mi>', styles_mml)
+        self.assertIn('<mi mathvariant="fraktur">g</mi>', styles_mml)
+        self.assertIn('<mi mathvariant="sans-serif">T</mi>', styles_mml)
+        self.assertIn('<mi mathvariant="monospace">x</mi>', styles_mml)
+        self.assertIn('<mi mathvariant="bold-italic">&#952;</mi>', styles_mml)
+        etree.fromstring(styles_mml.encode("ascii"))
+
+        # 3. Direct <mphantom> and <menclose> sanitization
+        dirty_mml = (
+            '<math xmlns="http://www.w3.org/1998/Math/MathML">'
+            '<mrow><mphantom><mi>x</mi></mphantom><menclose notation="box"><mi>y</mi></menclose>'
+            '<msub><mi>A</mi><mphantom><mi>z</mi></mphantom></msub></mrow></math>'
+        )
+        clean_dirty = normalize_mathml_for_mathtype(dirty_mml)
+        self.assertNotIn("<mphantom", clean_dirty)
+        self.assertNotIn("<menclose", clean_dirty)
+        self.assertIn("<mi>y</mi>", clean_dirty)
+        self.assertIn("<msub><mi>A</mi><mrow", clean_dirty)
+        etree.fromstring(clean_dirty.encode("ascii"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

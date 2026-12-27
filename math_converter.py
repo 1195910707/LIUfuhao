@@ -255,43 +255,150 @@ def _strip_tagged_eq_tables(root: etree._Element, strip_eq_number: bool = True) 
                 parent.insert(pos + offset, child)
 
 
+_PLANE1_VARIANT_RULES = (
+    ("SANS-SERIF BOLD ITALIC", "sans-serif-bold-italic"),
+    ("SANS-SERIF BOLD", "bold-sans-serif"),
+    ("SANS-SERIF ITALIC", "sans-serif-italic"),
+    ("SANS-SERIF", "sans-serif"),
+    ("BOLD SCRIPT", "bold-script"),
+    ("SCRIPT", "script"),
+    ("BOLD FRAKTUR", "bold-fraktur"),
+    ("FRAKTUR", "fraktur"),
+    ("DOUBLE-STRUCK", "double-struck"),
+    ("MONOSPACE", "monospace"),
+    ("BOLD ITALIC", "bold-italic"),
+    ("BOLD", "bold"),
+    ("ITALIC", "italic"),
+)
+_FIXED_ARITY_MML_PARENTS = frozenset(
+    {"msub", "msup", "msubsup", "mfrac", "mroot", "mover", "munder", "munderover"}
+)
+
+
+def _decompose_plane1_for_mathtype(ch: str) -> Optional[Tuple[str, str]]:
+    """Map Plane-1 Mathematical Alphanumeric Symbols (0x1D400-0x1D7FF) to BMP char + MathML 2.0 mathvariant."""
+    cp = ord(ch)
+    if not (0x1D400 <= cp <= 0x1D7FF):
+        return None
+    if cp == 0x1D6A4:
+        return ("\u0131", "italic")
+    if cp == 0x1D6A5:
+        return ("\u0237", "italic")
+    base = unicodedata.normalize("NFKC", ch)
+    uname = unicodedata.name(ch, "")
+    for pat, variant in _PLANE1_VARIANT_RULES:
+        if pat in uname:
+            return (base, variant)
+    return (base, "normal")
+
+
+def _sanitize_unsupported_mathtype_tags(root: etree._Element) -> None:
+    """Unwrap or remove MathML tags (<mpadded>, <mphantom>, <menclose>) that MathType 6.9 rejects."""
+    for el in reversed(list(root.iter())):
+        if not isinstance(el.tag, str):
+            continue
+        tag = _localname(el)
+        parent = el.getparent()
+        if parent is None:
+            continue
+
+        if tag in ("malignmark", "maligngroup"):
+            parent.remove(el)
+            continue
+
+        if tag == "mphantom":
+            pos = list(parent).index(el)
+            parent.remove(el)
+            if _localname(parent) in _FIXED_ARITY_MML_PARENTS:
+                parent.insert(pos, etree.Element(f"{{{MML_NS}}}mrow"))
+            continue
+
+        if tag in ("mpadded", "menclose"):
+            pos = list(parent).index(el)
+            children = [c for c in el if isinstance(c.tag, str)]
+            if not children and (el.text or "").strip():
+                mtext = etree.Element(f"{{{MML_NS}}}mtext")
+                mtext.text = el.text
+                children = [mtext]
+            parent.remove(el)
+            if _localname(parent) in _FIXED_ARITY_MML_PARENTS and len(children) != 1:
+                mrow = etree.Element(f"{{{MML_NS}}}mrow")
+                for c in children:
+                    mrow.append(c)
+                parent.insert(pos, mrow)
+            else:
+                for offset, c in enumerate(children):
+                    parent.insert(pos + offset, c)
+
+
 def normalize_mathml_for_mathtype(mathml_str: str, strip_eq_number: bool = True) -> str:
     """Normalize Presentation MathML into MathType 6.9-safe ASCII-entity MathML."""
     root = etree.fromstring(mathml_str.encode("utf-8"))
 
-    # Unwrap Temml/MathJax equation-number tables BEFORE stripping class attributes
+    # Unwrap Temml/MathJax equation-number tables and unsupported tags BEFORE stripping class attributes
     _strip_tagged_eq_tables(root, strip_eq_number=strip_eq_number)
+    _sanitize_unsupported_mathtype_tags(root)
     _trim_outer_mathml_spaces(root)
 
-    # Remove Temml/HTML CSS attributes that MathType 6.9 dislikes
     root.attrib.pop("display", None)
-    for el in root.iter():
+    for el in list(root.iter()):
         if not isinstance(el.tag, str):
             continue
+        tag = _localname(el)
+
+        # Preserve Temml aligned column alignment for MathType 6.9
+        cls_tokens = (el.get("class") or "").split()
+        if tag == "mtd" and "columnalign" not in el.attrib:
+            if "tml-right" in cls_tokens:
+                el.set("columnalign", "right")
+            elif "tml-left" in cls_tokens:
+                el.set("columnalign", "left")
+            elif "tml-center" in cls_tokens:
+                el.set("columnalign", "center")
+
         el.attrib.pop("class", None)
         el.attrib.pop("style", None)
 
-        tag = _localname(el)
-        if tag in ("mi", "mn", "mtext") and el.text:
-            decomposed = _decompose_math_text(el.text)
-            if any(b is not None or it is not None for _, b, it in decomposed):
-                new_chars = []
-                any_bold = False
-                any_italic = False
-                for ch, b, it in decomposed:
-                    new_chars.append(ch)
-                    if b:
-                        any_bold = True
-                    if it:
-                        any_italic = True
-                el.text = "".join(new_chars)
-                if "mathvariant" not in el.attrib:
-                    if any_bold and any_italic:
-                        el.set("mathvariant", "bold-italic")
-                    elif any_bold:
-                        el.set("mathvariant", "bold")
-                    elif any_italic:
-                        el.set("mathvariant", "italic")
+        if tag in ("mi", "mn", "mtext", "mo") and el.text:
+            if any(0x1D400 <= ord(ch) <= 0x1D7FF for ch in el.text):
+                runs: List[Tuple[str, Optional[str]]] = []
+                for ch in el.text:
+                    dec = _decompose_plane1_for_mathtype(ch)
+                    if dec is not None:
+                        base_ch, var = dec
+                        if runs and runs[-1][1] == var:
+                            runs[-1] = (runs[-1][0] + base_ch, var)
+                        else:
+                            runs.append((base_ch, var))
+                    else:
+                        if runs and runs[-1][1] is None:
+                            runs[-1] = (runs[-1][0] + ch, None)
+                        else:
+                            runs.append((ch, None))
+
+                if len(runs) == 1:
+                    el.text = runs[0][0]
+                    if runs[0][1] and "mathvariant" not in el.attrib:
+                        el.set("mathvariant", runs[0][1])
+                else:
+                    parent = el.getparent()
+                    if parent is not None:
+                        pos = list(parent).index(el)
+                        mrow = etree.Element(f"{{{MML_NS}}}mrow")
+                        base_attrib = dict(el.attrib)
+                        for txt_part, var in runs:
+                            sub = etree.SubElement(mrow, el.tag, attrib=base_attrib)
+                            sub.text = txt_part
+                            if var and "mathvariant" not in sub.attrib:
+                                sub.set("mathvariant", var)
+                        parent.remove(el)
+                        parent.insert(pos, mrow)
+                        continue
+
+            if tag == "mi" and "mathvariant" not in el.attrib:
+                stripped_mi = el.text.strip()
+                if len(stripped_mi) > 1:
+                    el.set("mathvariant", "normal")
 
     _trim_boundary_text_leaves(root)
 
